@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <title>이야기 고삐</title>
+  <style>
+    body { font-family: system-ui, sans-serif; font-size: 14px; margin: 0; padding: 12px; color: #1d1d1f; background: #fafafa; }
+    h1 { font-size: 16px; margin: 0 0 4px; }
+    h2 { font-size: 14px; margin: 18px 0 6px; }
+    .hint { color: #666; font-size: 12px; margin: 0 0 6px; }
+    textarea, input[type=text] { width: 100%; box-sizing: border-box; font: inherit; padding: 6px; border: 1px solid #ccc; border-radius: 6px; }
+    textarea { resize: vertical; }
+    button { font: inherit; padding: 6px 10px; border: 1px solid #bbb; border-radius: 6px; background: #fff; cursor: pointer; }
+    button.primary { background: #6c3cf4; color: #fff; border-color: #6c3cf4; }
+    button:disabled { opacity: .45; cursor: default; }
+    .row { display: flex; gap: 6px; align-items: center; margin-top: 6px; flex-wrap: wrap; }
+    .step { border: 1px solid #ddd; border-radius: 8px; padding: 8px; margin-bottom: 8px; background: #fff; }
+    .step.error { border-color: #d33; }
+    .step .head { display: flex; gap: 4px; align-items: center; margin-bottom: 4px; font-weight: 600; }
+    .step .head span { flex: 1; }
+    .step label { display: block; font-size: 12px; color: #555; margin: 6px 0 2px; }
+    .count { font-size: 11px; color: #888; text-align: right; }
+    .pace { display: flex; gap: 12px; }
+    .total { display: flex; align-items: center; gap: 6px; font-size: 13px; margin-bottom: 4px; }
+    .total input { width: 64px; font: inherit; padding: 4px; border: 1px solid #ccc; border-radius: 6px; }
+    .pace label { display: flex; align-items: center; gap: 4px; }
+    .pace input { width: 56px; font: inherit; padding: 4px; border: 1px solid #ccc; border-radius: 6px; }
+    .errors { color: #c22; font-size: 12px; margin: 6px 0 0; padding-left: 18px; }
+    .play { border: 1px solid #6c3cf4; border-radius: 8px; padding: 8px; background: #f5f1ff; }
+    #status { margin-top: 10px; font-size: 13px; min-height: 18px; }
+    #status.ok { color: #1a7f37; }
+    #status.fail { color: #c22; }
+  </style>
+</head>
+<body>
+  <h1>이야기 고삐</h1>
+  <p class="hint">결말과 단계를 정하면, 플레이어가 어떤 속도로 진행해도 이 단계들을 거치게 이야기를 붙잡아 둡니다.</p>
+
+  <h2>1. 플롯 내용</h2>
+  <textarea id="plot" rows="4" placeholder="플롯 제목과 설명"></textarea>
+  <div class="row"><button id="read">제작 화면에서 읽기</button></div>
+
+  <h2>2. 결말 (1~3개, 한 줄에 하나)</h2>
+  <textarea id="endings" rows="3" placeholder="예: 함께 탈출한다&#10;예: 혼자 남는다"></textarea>
+  <ul id="ending-errors" class="errors"></ul>
+  <div class="row">
+    <button id="template">키 없이 틀 만들기</button>
+  </div>
+
+  <h2>3. 단계 (최대 8개, 순서대로 거침)</h2>
+  <p class="hint">단서: 그 단계에서 반드시 드러날 내용. 완료 단어: AI 답에 하나라도 나오면 다음 단계로 넘어갑니다. 단서를 가리키는 다른 말도 2~3개 적어 두면 덜 놓쳐요 (예: 지도, 길 표시, 경로). 목표에 들어간 말처럼 AI가 자주 쓰는 말은 적지 마세요. 최소·최대 턴: 단서가 나와도 최소 턴 전에는 다음 단계로 넘기지 않고, 최대 턴이 되면 그 장면에서 목표를 마무리합니다.</p>
+  <label class="total">이 플롯을 한 번에 몇 턴쯤 플레이하나요? <input type="number" id="total" min="1" max="999" placeholder="40"> 턴</label>
+  <p class="hint">단계마다 최대 턴 = 전체 턴 ÷ 단계 수, 최소 턴 = 그 1/5로 자동으로 정해집니다 (단계 카드의 흐린 숫자). 단계마다 직접 적으면 그 값을 씁니다.</p>
+  <div id="steps"></div>
+  <div class="row"><button id="add">+ 단계 추가</button></div>
+  <ul id="step-errors" class="errors"></ul>
+
+  <div class="row">
+    <button id="fill">목표를 제타 초기 퀘스트에 넣기</button>
+    <button id="copy">목표 복사</button>
+  </div>
+  <p class="hint">넣기 전에 제작 화면 '에피소드' 탭 > '플러그인 시작 설정'을 열어 두세요. '확인'은 직접 눌러요.</p>
+
+  <h2>4. 플레이에 적용</h2>
+  <div class="play">
+    <label for="character">이 설계를 쓸 캐릭터 이름 (채팅 화면 맨 위 이름)</label>
+    <input type="text" id="character" placeholder="예: 실러스 케인">
+    <label><input type="checkbox" id="enabled"> 이 설계로 플레이 중 이야기를 붙잡기</label>
+    <p class="hint" id="progress">진행: -</p>
+    <div class="row"><button id="reset" title="마지막으로 메시지를 보낸 대화방의 진행을 지웁니다">진행 처음부터 (마지막 대화방)</button></div>
+    <p class="hint">플레이어 화면에는 아무것도 보이지 않아요. 이 패널은 크리에이터 확인용입니다.</p>
+  </div>
+
+  <div id="status"></div>
+
+  <script src="validate.js"></script>
+  <script src="template.js"></script>
+  <script src="directive.js"></script>
+  <script src="sidepanel.js"></script>
+</body>
+</html>

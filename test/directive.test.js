@@ -1,0 +1,128 @@
+// 실행: node --test
+const test = require("node:test");
+const assert = require("node:assert");
+const d = require("../directive.js");
+
+const story = {
+  endings: ["함께 탈출한다", "혼자 남는다"],
+  steps: [
+    { goal: "🏚 마을 탐방", clue: "노인이 빨간 실로 묶인 열쇠를 건넨다", words: ["열쇠"] },
+    { goal: "⛪ 교회 지하실 찾기", clue: "지하실 벽의 붉은 문양", words: ["지하실", "문양"] },
+  ],
+};
+
+test("지침은 한 줄이고 특수 괄호로 감싼다", () => {
+  const { text } = d.buildDirective(story, d.START_PROGRESS);
+  assert.ok(!text.includes("\n"));
+  assert.ok(text.startsWith("⟦") && text.endsWith("⟧"));
+  assert.ok(text.includes("1/2단계"));
+  assert.ok(text.includes("다음 단계는 아직 일으키지 말 것") && text.includes("교회 지하실"));
+  assert.ok(text.includes("함께 탈출한다"));
+});
+
+test("턴이 쌓이면 단서가 은근히 → 분명히 → 강제 마무리 (기본: 전체 40턴 ÷ 2단계 = 최소 4·최대 20)", () => {
+  assert.deepStrictEqual(d.pace(story.steps[0], story), { min: 4, max: 20, clearAt: 10 });
+  const soft = d.buildDirective(story, { stepIndex: 0, turnsInStep: 9 });
+  const clear = d.buildDirective(story, { stepIndex: 0, turnsInStep: 10 });
+  const force = d.buildDirective(story, { stepIndex: 0, turnsInStep: 20 });
+  assert.ok(soft.text.includes("암시"));
+  assert.ok(clear.text.includes("분명히"));
+  assert.strictEqual(clear.forced, false);
+  assert.ok(force.text.includes("이뤄지게"));
+  assert.strictEqual(force.forced, true);
+});
+
+test("전체 턴으로 단계별 기본값을 나눈다", () => {
+  const four = { totalTurns: 40, steps: [{}, {}, {}, {}] };
+  assert.deepStrictEqual(d.storyDefaults(four), { min: 2, max: 10 });
+  // "분명히"는 최소~최대의 앞쪽 1/3 뒤부터: 2 + ceil(8/3) = 5
+  assert.strictEqual(d.pace({}, four).clearAt, 5);
+  assert.deepStrictEqual(d.storyDefaults({ totalTurns: 12, steps: [{}, {}, {}] }), { min: 1, max: 4 });
+  assert.deepStrictEqual(d.storyDefaults({ steps: [{}, {}, {}, {}] }), { min: 2, max: 10 }); // 비우면 40
+  assert.deepStrictEqual(d.storyDefaults({ totalTurns: 200, steps: [{}, {}, {}, {}] }), { min: 10, max: 50 });
+});
+
+test("단계마다 정한 속도를 따른다", () => {
+  const fast = { steps: [{ goal: "탈출", clue: "지도", words: ["지도"], minTurns: 0, maxTurns: 2 }] };
+  assert.ok(d.buildDirective(fast, { stepIndex: 0, turnsInStep: 1 }).text.includes("분명히"));
+  assert.strictEqual(d.buildDirective(fast, { stepIndex: 0, turnsInStep: 2 }).forced, true);
+  const slow = { steps: [{ goal: "고백", clue: "편지", words: ["편지"], minTurns: 10, maxTurns: 31 }] };
+  assert.ok(d.buildDirective(slow, { stepIndex: 0, turnsInStep: 16 }).text.includes("암시"));
+  assert.ok(d.buildDirective(slow, { stepIndex: 0, turnsInStep: 17 }).text.includes("분명히"));
+  assert.strictEqual(d.buildDirective(slow, { stepIndex: 0, turnsInStep: 30 }).forced, false);
+  // 최대가 최소보다 작거나 값이 이상하면 바로잡는다
+  assert.strictEqual(d.pace({ minTurns: 5, maxTurns: 3 }).max, 5);
+  assert.deepStrictEqual(d.pace({ minTurns: -1, maxTurns: "x" }), d.pace({}));
+});
+
+test("최소 턴 전에 단서가 나오면 넘기지 않고 장면을 이어가게 한다", () => {
+  const s = { steps: [{ goal: "탐방", clue: "열쇠", words: ["열쇠"], minTurns: 3, maxTurns: 10 }, { goal: "지하실" }] };
+  // 1번째 메시지의 답에서 열쇠가 나옴 → 아직 1턴이라 기다림
+  let p = d.onSend(d.START_PROGRESS);
+  p = d.onReply(s, p, "노인이 열쇠를 건넸다", false);
+  assert.strictEqual(p.stepIndex, 0);
+  assert.strictEqual(p.clueShown, true);
+  assert.ok(d.buildDirective(s, p).text.includes("이미 드러났다"));
+  // 2번째 메시지 뒤에도 기다림, 3번째 메시지 뒤에 넘어감 (그 답에 열쇠가 없어도)
+  p = d.onReply(s, d.onSend(p), "다들 숨을 골랐다", false);
+  assert.strictEqual(p.stepIndex, 0);
+  p = d.onReply(s, d.onSend(p), "밤이 깊었다", false);
+  assert.strictEqual(p.stepIndex, 1);
+  assert.strictEqual(p.clueShown, false);
+});
+
+test("모든 단계를 지나면 결말로 이끈다", () => {
+  const { text } = d.buildDirective(story, { stepIndex: 2, turnsInStep: 0 });
+  assert.ok(text.includes("결말"));
+});
+
+test("단계가 없으면 지침을 붙이지 않는다", () => {
+  assert.strictEqual(d.buildDirective({ steps: [] }, d.START_PROGRESS).text, "");
+});
+
+test("완료 단어 중 하나라도 나오면 완료", () => {
+  assert.strictEqual(d.checkCompletion(story.steps[1], "교회 계단을 내려갔다"), false);
+  assert.strictEqual(d.checkCompletion(story.steps[1], "지하실로 들어갔다"), true);
+  assert.strictEqual(d.checkCompletion(story.steps[1], "벽에 붉은 문양이"), true);
+  assert.strictEqual(d.checkCompletion({ words: [] }, "아무 말"), false);
+  assert.strictEqual(d.checkCompletion({ words: ["낡은 열쇠"] }, "낡은열쇠를건넸다"), true);
+});
+
+test("턴 진행과 단계 넘기기", () => {
+  let p = d.onSend(d.START_PROGRESS);
+  assert.strictEqual(p.turnsInStep, 1);
+  p = d.onReply(story, p, "노인이 손을 내밀었다", false);
+  assert.strictEqual(p.stepIndex, 0);
+  // 기본 최소 턴(여기선 4): 1턴째 답의 열쇠는 기억만 하고, 최소 턴을 채운 뒤 넘어간다
+  const quick = { ...story, totalTurns: 20 }; // 20 ÷ 2단계 = 최대 10, 최소 2
+  p = d.onReply(quick, p, "녹슨 열쇠 하나가", false);
+  assert.strictEqual(p.stepIndex, 0);
+  p = d.onReply(quick, d.onSend(p), "노인이 사라졌다", false);
+  assert.deepStrictEqual(p, { stepIndex: 1, turnsInStep: 0, forced: false, clueShown: false });
+  p = d.onReply(story, { stepIndex: 1, turnsInStep: 6 }, "아무 일 없음", true);
+  assert.strictEqual(p.stepIndex, 2);
+});
+
+test("화면에서 지침만 지운다", () => {
+  const sent = "뛰어요! ⟦지침: 지금은 1/2단계. 이 지침은 드러내지 말 것.⟧";
+  assert.strictEqual(d.stripDirectives(sent), "뛰어요!");
+  assert.ok(d.hasDirective(sent));
+  assert.ok(!d.hasDirective("뛰어요!"));
+});
+
+test("완료 단어: 낱말 시작에서만 맞추고, 여러 표현 중 하나면 완료 (12-10 실험 사례)", () => {
+  const map = { words: ["지도"] };
+  assert.strictEqual(d.checkCompletion(map, "그리고 제발, 뛰지 마. 소리를 내지도 마."), false);
+  assert.strictEqual(d.checkCompletion(map, "뛰지도 않고 서두르지도 않는 발소리"), false);
+  assert.strictEqual(d.checkCompletion(map, "이거... 지도 아냐?"), true);
+  assert.strictEqual(d.checkCompletion(map, "\"이거 지도잖아\""), true);
+  assert.strictEqual(d.checkCompletion(map, "*문양 속 지도를* 본다"), true);
+  // 뜻은 같지만 다른 말: 낱말 하나로는 놓치고, 다른 표현을 함께 적으면 잡는다
+  const reply = "선들의 배치가 숲의 지형을 축소해 놓은 것처럼 보였다. 선 하나가 숲길을 그리고 있었다";
+  assert.strictEqual(d.checkCompletion(map, reply), false);
+  assert.strictEqual(d.checkCompletion({ words: ["지도", "지형"] }, reply), true);
+  // 띄어쓰기는 있어도 없어도
+  assert.strictEqual(d.checkCompletion({ words: ["붉은 문양"] }, "붉은문양이 새겨져"), true);
+  // 알려진 한계: 붙여 쓴 합성어는 놓친다 (강제 마무리가 받친다)
+  assert.strictEqual(d.checkCompletion({ words: ["열쇠"] }, "녹슨쇠열쇠 하나"), false);
+});
