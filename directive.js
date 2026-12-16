@@ -8,7 +8,8 @@
 //   크리에이터는 플롯 전체를 몇 턴쯤 플레이할지(totalTurns)만 적으면, 단계마다 최대 턴 = 전체 ÷ 단계 수,
 //   최소 턴 = 최대의 1/5 (최소 1)로 자동으로 정해진다. 단계마다 직접 고칠 수도 있다.
 //   minTurns: 이보다 빨리 다음 단계로 넘기지 않는다 (단서가 몰려 나와 이야기가 압축되는 것을 막음)
-//   maxTurns: 이 턴부터 이번 장면에서 단계를 끝내게 하고, 그 턴 뒤 무조건 넘긴다 (강제 마무리)
+//   maxTurns: 이 단계의 maxTurns번째 메시지에 "이번 장면에서 목표를 이룰 것"을 붙이고, 그 뒤 무조건 넘긴다 (강제 마무리).
+//     turnsInStep은 이번 메시지를 보내기 전까지 보낸 수라서 maxTurns - 1과 비교한다 (12-16 리뷰: 한 턴 밀려 있었음).
 //   최소~최대의 앞쪽 1/3은 단서를 암시, 그 뒤는 분명히 드러내게 한다
 //   (12-10 시연: "암시"만으로는 이 모델이 단서를 거의 내지 않았고, 암시 구간이 길면 이야기가 흘러감).
 // 근거: 제타 1인 하루 평균 이용 2시간 14분~2시간 46분, 1분에 1턴쯤 → 하루 100~160턴을 여러 캐릭터에 나눠 씀.
@@ -42,7 +43,8 @@ function pace(step, story) {
 
 function oneLine(text) {
   // 제타 입력창은 줄바꿈이 들어가면 그 자리에서 전송하므로 반드시 한 줄로 만든다.
-  return String(text || "").replace(/\s+/g, " ").trim();
+  // 지침 괄호가 크리에이터 글에 섞이면 지침이 중간에 닫혀 화면에 새므로 지운다 (12-16 리뷰).
+  return String(text || "").replace(/[⟦⟧]/g, "").replace(/\s+/g, " ").trim();
 }
 
 // 이번 턴에 플레이어 메시지 끝에 붙일 지침을 만든다.
@@ -70,7 +72,7 @@ function buildDirective(story, progress) {
 
   let clueLine;
   let forced = false;
-  if (turns >= max) {
+  if (turns >= max - 1) {
     forced = true;
     // 조사(을/를, 이/가)가 단어에 따라 달라지므로 따옴표 앞에 콜론을 둔다.
     clueLine = clue
@@ -112,7 +114,8 @@ function checkCompletion(step, replyText) {
 function hasWord(text, word) {
   const parts = String(word).trim().split(/\s+/).map(escapeRegExp);
   if (!parts[0]) return false;
-  const pattern = new RegExp(`(?<![가-힣A-Za-z0-9])${parts.join("\\s*")}`);
+  // 영어 완료 단어는 대소문자를 가리지 않는다 (12-16 리뷰).
+  const pattern = new RegExp(`(?<![가-힣A-Za-z0-9])${parts.join("\\s*")}`, "i");
   return pattern.test(String(text || "").replace(/\*/g, ""));
 }
 

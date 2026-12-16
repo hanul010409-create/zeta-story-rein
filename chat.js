@@ -18,6 +18,9 @@ async function loadState() {
   const s = await chrome.storage.local.get(["story", "rooms", "enabled"]);
   story = s.story || null;
   enabled = !!s.enabled;
+  // 보내는 중에는 메모리의 진행을 덮지 않는다. 판정 뒤 저장 전 사이에 저장소가 바뀌면
+  // (사이드 패널 입력 등) 옛 진행으로 되돌아가 단계 넘김이 사라졌다 (12-16 리뷰 M1).
+  if (sending) return;
   const room = (s.rooms || {})[roomId] || {};
   progress = room.progress || { ...START_PROGRESS };
 }
@@ -39,7 +42,8 @@ window.addEventListener("message", async (e) => {
   character = e.data.zedCharacter || character;
   if (e.data.zedRoom === roomId) return;
   roomId = e.data.zedRoom;
-  await chrome.storage.local.set({ currentRoom: roomId });
+  // currentRoom은 메시지를 보낼 때(saveRoom)만 바꾼다. 방을 열기만 해도 바꾸면 다른 캐릭터 방을 열었을 때
+  // 사이드 패널의 진행 표시와 초기화 버튼이 그 방을 가리켰다 (12-16 리뷰 M2).
   await loadState();
   log("불러옴", {
     대화방: roomId.slice(0, 8),
@@ -49,16 +53,23 @@ window.addEventListener("message", async (e) => {
     진행: progress,
   });
 });
-window.parent.postMessage({ zedAskRoom: true }, "*");
+window.parent.postMessage({ zedAskRoom: true }, "https://zeta-ai.io"); // 받는 쪽을 제타로 한정 (12-16 리뷰 L2)
 
 // 설계를 쓸 캐릭터를 정해 두었으면 그 캐릭터의 대화에서만 지침을 붙인다
 // (다른 캐릭터와 대화할 때 엉뚱한 지침이 붙지 않게). 비워 두면 모든 대화에 적용.
 function sameName(a, b) {
   return String(a || "").replace(/\s/g, "") === String(b || "").replace(/\s/g, "");
 }
+function forThisChat() {
+  return !story || !story.character || sameName(story.character, character);
+}
 function active() {
-  const forThisChat = !story || !story.character || sameName(story.character, character);
-  return enabled && story && story.steps && story.steps.length > 0 && forThisChat;
+  return enabled && story && story.steps && story.steps.length > 0 && forThisChat();
+}
+// 기록만 하는 경우: 적용이 꺼져 있고 설계한 캐릭터와의 대화일 때만.
+// (12-16 리뷰 M2: 다른 캐릭터 대화까지 기록해 currentRoom이 바뀌고, 사이드 패널의 진행 표시와 초기화 버튼이 그 방을 가리켰음)
+function observing() {
+  return !enabled && forThisChat();
 }
 
 // 지침을 붙여 보낼 준비가 됐는지. 안 됐으면 가로채지 않고 제타가 원래대로 보내게 둔다
@@ -73,7 +84,7 @@ const DEBUG = false;
 
 // 확인용 기록: 바깥 제타 페이지(content.js)가 받아 콘솔에 [ZED]로 남긴다.
 function log(msg, data) {
-  window.parent.postMessage({ zedLog: { msg, data } }, "*");
+  window.parent.postMessage({ zedLog: { msg, data } }, "https://zeta-ai.io");
 }
 
 // ---------- 화면 요소 ----------
@@ -149,6 +160,8 @@ async function judgeLastReply() {
   const reply = last.lastSnippet ? replyAfter(last.lastSnippet) : "";
   const before = progress.stepIndex;
   progress = onReply(story, progress, reply, !!last.lastForced);
+  // 판정 결과를 바로 저장하고 표시를 지운다. 전송이 실패해도 같은 답을 다시 판정하지 않는다 (12-16 리뷰 M1).
+  await saveRoom({ progress, lastSnippet: "", lastForced: false });
   log("지난 답 확인", {
     답_길이: reply.length,
     단계_넘김: progress.stepIndex !== before,
@@ -170,10 +183,15 @@ function foundWords(reply) {
 async function observeOnly() {
   const input = findInput();
   const text = input ? input.value.trim() : "";
-  if (!text || !roomId || !story || !story.steps || !story.steps.length) return;
-  await judgeLastReply();
-  progress = onSend(progress);
-  await saveRoom({ progress, lastSnippet: squash(text).slice(-20), lastForced: false });
+  if (!text || !roomId || !story || !story.steps || !story.steps.length || sending) return;
+  sending = true;
+  try {
+    await judgeLastReply();
+    progress = onSend(progress);
+    await saveRoom({ progress, lastSnippet: squash(text).slice(-20), lastForced: false });
+  } finally {
+    sending = false;
+  }
   log("보냄(지침 없음)", { 단계: progress.stepIndex + 1, 턴: progress.turnsInStep });
 }
 
@@ -186,35 +204,38 @@ async function sendWithDirective() {
   const text = input.value.trim();
   if (!text) return;
   sending = true;
+  // 저장까지 끝난 뒤에 sending을 푼다. 중간에 오류가 나도 풀리게 finally에 둔다.
+  try {
+    // 지난 턴의 AI 답을 지금 판단한다. 답을 기다리는 타이머는 제타 페이지가 중간에
+    // 새로 그려지면 사라지므로, 다음 메시지를 보내는 순간에 판단한다 (12-10 시험).
+    await judgeLastReply();
 
-  // 지난 턴의 AI 답을 지금 판단한다. 답을 기다리는 타이머는 제타 페이지가 중간에
-  // 새로 그려지면 사라지므로, 다음 메시지를 보내는 순간에 판단한다 (12-10 시험).
-  await judgeLastReply();
+    const { text: directive, forced } = buildDirective(story, progress);
+    const finalText = directive && !hasDirective(text) ? `${text} ${directive}` : text;
+    // 지침을 넣은 입력창이 전송 전에 잠깐 보이지 않게 글자를 투명하게 하고 높이를 고정한다 (12-10 시연: 전송마다 지침이 비침).
+    const restore = concealInput(input);
+    setNativeValue(input, finalText);
+    await sleep(80); // React가 바뀐 값을 상태에 반영할 시간
 
-  const { text: directive, forced } = buildDirective(story, progress);
-  const finalText = directive && !hasDirective(text) ? `${text} ${directive}` : text;
-  // 지침을 넣은 입력창이 전송 전에 잠깐 보이지 않게 글자를 투명하게 하고 높이를 고정한다 (12-10 시연: 전송마다 지침이 비침).
-  const restore = concealInput(input);
-  setNativeValue(input, finalText);
-  await sleep(80); // React가 바뀐 값을 상태에 반영할 시간
+    bypass = true;
+    button.click();
+    bypass = false;
 
-  bypass = true;
-  button.click();
-  bypass = false;
+    // 전송되어 입력창이 비면 되돌린다. 전송이 안 됐으면 플레이어가 쓴 글자로 돌려놓고 턴도 세지 않는다.
+    const sent = await waitFor(() => !hasDirective(input.value), 2000);
+    if (!sent) setNativeValue(input, text);
+    restore();
+    if (!sent) return log("전송 안 됨 — 입력을 되돌림", {});
 
-  // 전송되어 입력창이 비면 되돌린다. 전송이 안 됐으면 플레이어가 쓴 글자로 돌려놓고 턴도 세지 않는다.
-  const sent = await waitFor(() => !hasDirective(input.value), 2000);
-  if (!sent) setNativeValue(input, text);
-  restore();
-  sending = false;
-  if (!sent) return log("전송 안 됨 — 입력을 되돌림", {});
-
-  progress = onSend(progress);
-  // 플레이어 말(별표·공백 제외)의 마지막 20자를 표시로 저장해, 다음 턴에 그 뒤에 나온 글자를 답으로 본다.
-  await saveRoom({ progress, lastSnippet: squash(text).slice(-20), lastForced: forced });
-  const step = story.steps[progress.stepIndex];
-  const p = step ? pace(step, story) : null;
-  log("보냄", { 단계: progress.stepIndex + 1, 턴: progress.turnsInStep, 강제마무리: forced, 속도: p ? `${p.min}~${p.max}턴` : "결말" });
+    progress = onSend(progress);
+    // 플레이어 말(별표·공백 제외)의 마지막 20자를 표시로 저장해, 다음 턴에 그 뒤에 나온 글자를 답으로 본다.
+    await saveRoom({ progress, lastSnippet: squash(text).slice(-20), lastForced: forced });
+    const step = story.steps[progress.stepIndex];
+    const p = step ? pace(step, story) : null;
+    log("보냄", { 단계: progress.stepIndex + 1, 턴: progress.turnsInStep, 강제마무리: forced, 속도: p ? `${p.min}~${p.max}턴` : "결말" });
+  } finally {
+    sending = false;
+  }
 }
 
 document.addEventListener(
@@ -222,7 +243,7 @@ document.addEventListener(
   (e) => {
     if (bypass || e.key !== "Enter" || e.shiftKey || e.target !== findInput()) return;
     if (!active()) {
-      if (!e.isComposing && e.keyCode !== 229) observeOnly();
+      if (observing() && !e.isComposing && e.keyCode !== 229) observeOnly();
       return;
     }
     if (!ready()) return log("준비 안 됨 — 지침 없이 원래대로 보냄", { 대화방: !!roomId, 전송버튼: !!findSendButton() });
@@ -238,8 +259,12 @@ document.addEventListener(
 document.addEventListener(
   "click",
   (e) => {
-    if (!active() || bypass) return;
-    if (!e.target.closest('button[aria-label="Send"]')) return;
+    if (bypass || !e.target.closest('button[aria-label="Send"]')) return;
+    // 기록만 하는 경우 클릭도 센다 (12-16 리뷰 L3: Enter만 세고 클릭은 안 셌음)
+    if (!active()) {
+      if (observing()) observeOnly();
+      return;
+    }
     if (!ready()) return log("준비 안 됨 — 지침 없이 원래대로 보냄", { 대화방: !!roomId });
     e.preventDefault();
     e.stopImmediatePropagation();

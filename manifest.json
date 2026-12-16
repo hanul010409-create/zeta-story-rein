@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Zeta Story Rein",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "크리에이터가 정한 단계와 단서를, 플레이어마다 속도가 달라도 플레이 중에 거치게 만드는 제타 확장",
   "permissions": [
     "sidePanel",

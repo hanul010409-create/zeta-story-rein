@@ -146,7 +146,8 @@ function render() {
       changed();
     });
     const [wl, wi] = field("완료 단어 (쉼표로 구분)", s.words.join(", "), "예: 열쇠", (v) => {
-      s.words = v.split(",");
+      // 공백을 지워 둔다. 다시 그릴 때 ", "로 이어 붙여 공백이 계속 늘던 문제, 전각 쉼표·가운뎃점 (12-16 리뷰 L5)
+      s.words = v.split(/[,，、]/).map((w) => w.trim());
       changed();
     });
 

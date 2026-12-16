@@ -43,13 +43,17 @@ test("전체 턴으로 단계별 기본값을 나눈다", () => {
 });
 
 test("단계마다 정한 속도를 따른다", () => {
-  const fast = { steps: [{ goal: "탈출", clue: "지도", words: ["지도"], minTurns: 0, maxTurns: 2 }] };
+  // 최대 3턴: 1번째 메시지(turnsInStep 0)는 암시, 2번째는 분명히, 3번째에 강제 마무리
+  const fast = { steps: [{ goal: "탈출", clue: "지도", words: ["지도"], minTurns: 0, maxTurns: 3 }] };
   assert.ok(d.buildDirective(fast, { stepIndex: 0, turnsInStep: 1 }).text.includes("분명히"));
+  assert.strictEqual(d.buildDirective(fast, { stepIndex: 0, turnsInStep: 1 }).forced, false);
   assert.strictEqual(d.buildDirective(fast, { stepIndex: 0, turnsInStep: 2 }).forced, true);
   const slow = { steps: [{ goal: "고백", clue: "편지", words: ["편지"], minTurns: 10, maxTurns: 31 }] };
   assert.ok(d.buildDirective(slow, { stepIndex: 0, turnsInStep: 16 }).text.includes("암시"));
   assert.ok(d.buildDirective(slow, { stepIndex: 0, turnsInStep: 17 }).text.includes("분명히"));
-  assert.strictEqual(d.buildDirective(slow, { stepIndex: 0, turnsInStep: 30 }).forced, false);
+  // 최대 31턴: 30번째 메시지(turnsInStep 29)까지는 아니고, 31번째(turnsInStep 30)에 강제 마무리
+  assert.strictEqual(d.buildDirective(slow, { stepIndex: 0, turnsInStep: 29 }).forced, false);
+  assert.strictEqual(d.buildDirective(slow, { stepIndex: 0, turnsInStep: 30 }).forced, true);
   // 최대가 최소보다 작거나 값이 이상하면 바로잡는다
   assert.strictEqual(d.pace({ minTurns: 5, maxTurns: 3 }).max, 5);
   assert.deepStrictEqual(d.pace({ minTurns: -1, maxTurns: "x" }), d.pace({}));
@@ -125,4 +129,37 @@ test("완료 단어: 낱말 시작에서만 맞추고, 여러 표현 중 하나�
   assert.strictEqual(d.checkCompletion({ words: ["붉은 문양"] }, "붉은문양이 새겨져"), true);
   // 알려진 한계: 붙여 쓴 합성어는 놓친다 (강제 마무리가 받친다)
   assert.strictEqual(d.checkCompletion({ words: ["열쇠"] }, "녹슨쇠열쇠 하나"), false);
+});
+
+// ---- 12-16 코드 리뷰에서 찾은 문제 ----
+
+test("M5: 최대 N턴이면 N번째 메시지에 강제 마무리가 붙고, 단계는 N메시지 만에 끝난다", () => {
+  const st = { steps: [{ goal: "a", clue: "b", words: ["x"], minTurns: 1, maxTurns: 5 }, { goal: "c" }] };
+  let p = d.START_PROGRESS;
+  const forcedAt = [];
+  let stepTwoFrom = null;
+  for (let msg = 1; msg <= 8; msg++) {
+    if (p.stepIndex === 1 && stepTwoFrom === null) stepTwoFrom = msg;
+    const r = d.buildDirective(st, p);
+    if (r.forced) forcedAt.push(msg);
+    p = d.onReply(st, d.onSend(p), "", r.forced); // 다음 메시지를 보낼 때 하는 판정
+  }
+  assert.deepStrictEqual(forcedAt, [5]);
+  assert.strictEqual(stepTwoFrom, 6);
+});
+
+test("M5: 최대 1턴이면 첫 메시지에 바로 마무리", () => {
+  const st = { steps: [{ goal: "a", clue: "b", minTurns: 0, maxTurns: 1 }] };
+  assert.strictEqual(d.buildDirective(st, d.START_PROGRESS).forced, true);
+});
+
+test("L1: 단서에 지침 괄호가 있어도 지침이 중간에 닫히지 않는다", () => {
+  const st = { steps: [{ goal: "⟦마을⟧", clue: "노인이 ⟦비밀⟧을 말한다", words: ["열쇠"] }] };
+  const { text } = d.buildDirective(st, d.START_PROGRESS);
+  assert.strictEqual(d.stripDirectives("안녕 " + text), "안녕");
+});
+
+test("L4: 영어 완료 단어는 대소문자를 가리지 않는다", () => {
+  assert.strictEqual(d.checkCompletion({ words: ["Map"] }, "an old map"), true);
+  assert.strictEqual(d.checkCompletion({ words: ["key"] }, "the KEY glows"), true);
 });
