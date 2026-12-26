@@ -101,11 +101,52 @@ function wrap(body) {
 
 // AI 답에 단계의 완료 단어 중 하나라도 낱말로 나오면 완료로 본다.
 // 단어가 없으면 단어로는 판단하지 않는다 (강제 마무리로만 넘어감).
-function checkCompletion(step, replyText) {
+function findEvidence(step, replyText) {
   const words = ((step && step.words) || []).map((w) => w.trim()).filter(Boolean);
-  if (words.length === 0) return false;
   // 완료 단어는 같은 단서를 가리키는 여러 표현이다. 하나라도 나오면 완료 (12-10 실험: 뜻은 같은데 낱말이 달라 놓침).
-  return words.some((w) => hasWord(replyText, w));
+  // 단어가 든 문장이 "없다"는 내용이면 세지 않는다 (12-25 실험: "지도 없어?"를 단서로 오판).
+  // "소리 없이"처럼 흔히 쓰는 "없이"와, 완료 단어 자체에 든 "없"은 부정으로 보지 않는다.
+  const sentences = String(replyText || "").split(/[.!?…\n]+/);
+  for (const s of sentences) {
+    const word = words.find((w) => hasWord(s, w) && !saysMissing(s, w));
+    if (word) return { word, sentence: s.replace(/\*/g, "").trim().slice(0, 160) };
+  }
+  return null;
+}
+
+function checkCompletion(step, replyText) {
+  return !!findEvidence(step, replyText);
+}
+
+// 수첩 기록 하나. kind는 나중에 장소 같은 다른 종류를 담으려고 둔다.
+function makeNote(step, index, evidence, turn, designId) {
+  const words = ((step && step.words) || []).map((w) => w.trim()).filter(Boolean);
+  return {
+    kind: "clue",
+    itemId: (step && step.id) || `s${index}`,
+    designId: designId || "",
+    name: words[0] || evidence.word,
+    icon: (step && step.icon) || "🔎",
+    evidence: { sentence: evidence.sentence, matched: evidence.word, turn, ts: Date.now() },
+    rejected: false,
+  };
+}
+
+// 더할 수 있으면 새 목록, 아니면 null. 한 아이템은 한 번만 담고, 거절한 문장은 다시 담지 않는다.
+function addNote(notes, note) {
+  const list = notes || [];
+  const seen = list.some(
+    (n) =>
+      n.designId === note.designId &&
+      n.itemId === note.itemId &&
+      (!n.rejected || n.evidence.sentence === note.evidence.sentence)
+  );
+  return seen ? null : [...list, note];
+}
+
+function saysMissing(sentence, word) {
+  const rest = sentence.replace(/\*/g, "").split(word).join(" ");
+  return /없(?!이)/.test(rest);
 }
 
 // 낱말이 시작하는 자리에서만 맞춘다. "지도를", "지도 같아"는 잡고 "내지도", "뛰지도"는 거른다
@@ -142,6 +183,37 @@ function onReply(story, progress, replyText, forcedThisTurn) {
   return { ...progress, clueShown };
 }
 
+// ---------- 히든 장면 ----------
+// story.secret = { scene, title, diary }, 조합에 넣을 단계는 step.hidden = true (2개 이상).
+// 조합의 단서를 모두 모으면 SECRET_TURNS턴 동안 단계 진행을 멈추고 히든 장면을 연 뒤, 크리에이터가 쓴 글을 보상으로 연다.
+const SECRET_TURNS = 3;
+
+// 조합이 갖춰졌으면 단서 이름 목록, 아니면 null. 거절한 단서와 다른 설계의 단서는 세지 않는다.
+function secretReady(story, notes) {
+  const secret = story && story.secret;
+  if (!secret || !oneLine(secret.scene) || !String(secret.diary || "").trim()) return null;
+  const need = (story.steps || []).map((s, i) => ({ id: s.id || `s${i}`, hidden: s.hidden })).filter((s) => s.hidden);
+  if (need.length < 2) return null;
+  const found = need.map((s) =>
+    (notes || []).find((n) => !n.rejected && n.itemId === s.id && n.designId === (story.designId || ""))
+  );
+  return found.every(Boolean) ? found.map((n) => n.name) : null;
+}
+
+// turn은 1부터 SECRET_TURNS까지.
+function buildSecretDirective(story, turn, names) {
+  // "마무리할 것"만으로는 마지막 턴에도 장면 내용이 일어나지 않았다 (12-26 실제 화면). 내용을 다시 적어 요구한다.
+  const beat =
+    turn >= SECRET_TURNS
+      ? `이번 답에서 다음 내용이 반드시 실제로 일어나게 할 것: '${oneLine(story.secret.scene)}'. 새 사건을 더하지 말고 이 장면을 마무리할 것.`
+      : turn === 1
+        ? "지금 이 장면을 시작하고, 장면에 나오는 인물과 물건을 바로 등장시킬 것."
+        : "장면에 나오는 인물과 물건을 중심으로 긴장을 높이되 아직 끝내지 말 것.";
+  return wrap(
+    `지금은 특별 장면 ${turn}/${SECRET_TURNS}: '${oneLine(story.secret.scene)}'. ${beat} 플레이어가 모은 단서 '${names.map(oneLine).join("', '")}'가 이 장면의 실마리가 되게 할 것.`
+  );
+}
+
 // 화면에서 지침을 지울 때 쓰는 패턴.
 const DIRECTIVE_PATTERN = new RegExp(`\\s*${OPEN}[^${CLOSE}]*${CLOSE}`, "g");
 
@@ -158,7 +230,13 @@ const START_PROGRESS = { stepIndex: 0, turnsInStep: 0, forced: false, clueShown:
 if (typeof module !== "undefined") {
   module.exports = {
     buildDirective,
+    buildSecretDirective,
+    secretReady,
+    SECRET_TURNS,
     checkCompletion,
+    findEvidence,
+    makeNote,
+    addNote,
     hasWord,
     onSend,
     onReply,

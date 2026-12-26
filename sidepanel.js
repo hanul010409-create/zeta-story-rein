@@ -4,6 +4,9 @@
 const $ = (id) => document.getElementById(id);
 let steps = []; // [{ goal, clue, words: [], minTurns, maxTurns }] — 턴이 비어 있으면 기본값
 
+let designId = "";
+const newId = (prefix) => `${prefix}_${Math.random().toString(36).slice(2, 8)}`;
+
 // ---------- 저장 ----------
 function endingLines() {
   return $("endings").value.split("\n").map((e) => e.trim()).filter(Boolean);
@@ -11,6 +14,9 @@ function endingLines() {
 
 function cleanSteps() {
   return steps.map((s) => ({
+    id: s.id || (s.id = newId("s")),
+    icon: (s.icon || "").trim(),
+    hidden: !!s.hidden,
     goal: s.goal.trim(),
     clue: s.clue.trim(),
     words: s.words.map((w) => w.trim()).filter(Boolean),
@@ -29,16 +35,22 @@ function save() {
   chrome.storage.local.set({
     draft: { plot: $("plot").value, endings: $("endings").value },
     story: {
+      designId: designId || (designId = newId("d")),
       endings: endingLines(),
       steps: cleanSteps(),
       character: $("character").value.trim(),
       totalTurns: toTurns($("total").value),
+      secret: {
+        scene: $("secret-scene").value.trim(),
+        title: $("secret-title").value.trim(),
+        diary: $("secret-diary").value.trim(),
+      },
     },
   });
 }
 
 async function load() {
-  const s = await chrome.storage.local.get(["draft", "story", "enabled"]);
+  const s = await chrome.storage.local.get(["draft", "story", "enabled", "notebook"]);
   if (s.draft) {
     $("plot").value = s.draft.plot || "";
     $("endings").value = s.draft.endings || "";
@@ -49,6 +61,9 @@ async function load() {
   }
   if (s.story && Array.isArray(s.story.steps)) {
     steps = s.story.steps.map((x) => ({
+      id: x.id,
+      icon: x.icon || "",
+      hidden: !!x.hidden,
       goal: x.goal || "",
       clue: x.clue || "",
       words: x.words || [],
@@ -56,9 +71,18 @@ async function load() {
       maxTurns: x.maxTurns,
     }));
   }
+  const secret = (s.story && s.story.secret) || {};
+  $("secret-scene").value = secret.scene || "";
+  $("secret-title").value = secret.title || "";
+  $("secret-diary").value = secret.diary || "";
   $("enabled").checked = !!s.enabled;
+  $("notebook").checked = !!s.notebook;
+  designId = (s.story && s.story.designId) || "";
+  // 0.3.1에서 만든 설계에는 id가 없으므로 채워서 저장한다.
+  const missingIds = s.story && (!designId || steps.some((x) => !x.id));
   $("character").value = (s.story && s.story.character) || "";
   $("total").value = (s.story && s.story.totalTurns) ?? "";
+  if (missingIds) save();
 }
 
 // ---------- 화면 ----------
@@ -151,7 +175,22 @@ function render() {
       changed();
     });
 
-    card.append(head, gl, gi, count, cl, ci, wl, wi, paceRow(s));
+    const [il, ii] = field("수첩 아이콘 (이모지 1개, 비우면 🔎)", s.icon || "", "예: 🗝️", (v) => {
+      s.icon = v;
+      changed();
+    });
+
+    const combo = document.createElement("label");
+    const check = document.createElement("input");
+    check.type = "checkbox";
+    check.checked = !!s.hidden;
+    check.addEventListener("change", () => {
+      s.hidden = check.checked;
+      changed();
+    });
+    combo.append(check, " 이 단서를 히든 장면 조합에 넣기");
+
+    card.append(head, gl, gi, count, cl, ci, wl, wi, il, ii, combo, paceRow(s));
     box.appendChild(card);
   });
 
@@ -170,6 +209,11 @@ function renderValidation() {
     if (min !== undefined && max !== undefined && max < min) messages.push(`${i + 1}단계: 최대 턴이 최소 턴보다 작아요. 최소 턴에 강제 마무리합니다.`);
   });
   if (!$("character").value.trim()) messages.push("캐릭터 이름이 비어 있어요. 비워 두면 다른 캐릭터와의 대화에도 지침이 붙어요.");
+  const need = steps.filter((s) => s.hidden).length;
+  const wrote = $("secret-scene").value.trim() && $("secret-diary").value.trim();
+  if (need === 1) messages.push("히든 장면: 조합에 넣을 단서를 2개 이상 골라 주세요.");
+  if (need >= 2 && !wrote) messages.push("히든 장면: 장면 내용과 보상 글을 모두 적어야 열려요.");
+  if (need >= 2 && wrote && !$("notebook").checked) messages.push("히든 장면은 단서 수첩을 켜야 열려요.");
   renderErrors($("step-errors"), messages);
   renderErrors($("ending-errors"), $("endings").value.trim() ? validateEndings($("endings").value.split("\n")) : []);
   $("fill").disabled = errors.length > 0;
@@ -248,6 +292,7 @@ $("template").addEventListener("click", () => {
   if (endingErrors.length) return renderErrors($("ending-errors"), endingErrors);
   if (steps.length && !confirm("지금 단계 목록을 틀로 바꿀까요?")) return;
   steps = buildTemplate(endingLines()).map((goal) => ({ goal, clue: "", words: [] }));
+  designId = newId("d");
   save();
   render();
   renderProgress();
@@ -261,7 +306,35 @@ $("add").addEventListener("click", () => {
   render();
 });
 
+$("copy-prompt").addEventListener("click", async () => {
+  const plot = $("plot").value.trim();
+  if (!plot) return setStatus("플롯 내용을 먼저 읽어 오거나 적어 주세요.", "fail");
+  await navigator.clipboard.writeText(buildPrompt(plot));
+  setStatus("프롬프트를 복사했어요. AI에 붙여 넣어 주세요.", "ok");
+});
+
+$("apply-import").addEventListener("click", () => {
+  const { design, errors } = parseDesign($("import").value);
+  renderErrors($("import-errors"), errors);
+  if (!design) return;
+  if (steps.length && !confirm("지금 결말과 단계를 바꿀까요?")) return;
+  steps = design.steps;
+  designId = newId("d");
+  $("endings").value = design.endings.join("\n");
+  if (design.totalTurns) $("total").value = design.totalTurns;
+  save();
+  render();
+  setStatus(`${steps.length}단계를 채웠어요. 내용을 확인해 주세요.`, "ok");
+});
+
+$("notebook").addEventListener("change", async () => {
+  await chrome.storage.local.set({ notebook: $("notebook").checked });
+  renderValidation();
+  setStatus($("notebook").checked ? "단서 수첩을 켰어요." : "단서 수첩을 껐어요.", "ok");
+});
+
 $("endings").addEventListener("input", changed);
+["secret-scene", "secret-title", "secret-diary"].forEach((id) => $(id).addEventListener("input", changed));
 $("plot").addEventListener("input", save);
 
 $("copy").addEventListener("click", async () => {
@@ -293,13 +366,25 @@ $("enabled").addEventListener("change", async () => {
 
 $("reset").addEventListener("click", async () => {
   // 마지막으로 메시지를 보낸 대화방(진행 표시에 나온 방)의 진행만 지운다. 새 대화방은 원래 1단계부터 시작한다.
-  const { rooms, currentRoom } = await chrome.storage.local.get(["rooms", "currentRoom"]);
+  // room을 지우기 전에, 그 판의 turnLog(쌓인 턴별 기록)를 runs 배열로 옮겨 보관한다. 수작업 콘솔 복사 없이 12판을 연속으로 돌려도 데이터가 남는다.
+  const { rooms, currentRoom, runs } = await chrome.storage.local.get(["rooms", "currentRoom", "runs"]);
   const all = rooms || {};
+  const allRuns = runs || [];
+  const room = all[currentRoom];
+  if (room && Array.isArray(room.turnLog) && room.turnLog.length) {
+    allRuns.push({
+      roomId: currentRoom,
+      endedAt: Date.now(),
+      finalProgress: room.progress,
+      turnLog: room.turnLog,
+      notes: room.notes || [],
+    });
+  }
   delete all[currentRoom];
-  await chrome.storage.local.set({ rooms: all });
+  await chrome.storage.local.set({ rooms: all, runs: allRuns });
   // 값이 이미 처음 상태면 저장소 변경 알림이 오지 않으므로 직접 다시 그린다.
   renderProgress();
-  setStatus("진행을 처음으로 되돌렸어요.", "ok");
+  setStatus("진행을 처음으로 되돌렸어요. 이전 판 기록은 runs에 보관했어요.", "ok");
 });
 
 load().then(() => {

@@ -40,6 +40,13 @@
   <textarea id="plot" rows="4" placeholder="플롯 제목과 설명"></textarea>
   <div class="row"><button id="read">제작 화면에서 읽기</button></div>
 
+  <h2>AI로 설계 채우기 (선택)</h2>
+  <p class="hint">프롬프트를 복사해 쓰는 AI에 붙여 넣고, 받은 답을 아래에 넣으면 결말과 단계가 채워져요. 확인하고 고쳐 주세요.</p>
+  <div class="row"><button id="copy-prompt">AI용 프롬프트 복사</button></div>
+  <textarea id="import" rows="3" placeholder="AI의 답을 여기에 붙여 넣기"></textarea>
+  <div class="row"><button id="apply-import" class="primary">칸 채우기</button></div>
+  <ul id="import-errors" class="errors"></ul>
+
   <h2>2. 결말 (1~3개, 한 줄에 하나)</h2>
   <textarea id="endings" rows="3" placeholder="예: 함께 탈출한다&#10;예: 혼자 남는다"></textarea>
   <ul id="ending-errors" class="errors"></ul>
@@ -61,14 +68,24 @@
   </div>
   <p class="hint">넣기 전에 제작 화면 '에피소드' 탭 > '플러그인 시작 설정'을 열어 두세요. '확인'은 직접 눌러요.</p>
 
+  <h2>히든 장면 (선택)</h2>
+  <p class="hint">단계 카드에서 '조합에 넣기'를 2개 이상 고르면, 그 단서를 모두 모은 다음 메시지부터 3턴 동안 히든 장면이 열리고 그 뒤 보상 글이 보여요. 이때 단계 진행은 잠시 멈춰요.</p>
+  <label for="secret-scene">장면 내용 (한 줄)</label>
+  <input type="text" id="secret-scene" placeholder="예: 정전 속에서 그가 숨겨 둔 상자를 들키고 만다">
+  <label for="secret-title">보상 제목</label>
+  <input type="text" id="secret-title" placeholder="예: 실러스의 비밀 일기">
+  <label for="secret-diary">보상 글</label>
+  <textarea id="secret-diary" rows="4" placeholder="캐릭터의 말투로 쓴 일기"></textarea>
+
   <h2>4. 플레이에 적용</h2>
   <div class="play">
     <label for="character">이 설계를 쓸 캐릭터 이름 (채팅 화면 맨 위 이름)</label>
     <input type="text" id="character" placeholder="예: 실러스 케인">
-    <label><input type="checkbox" id="enabled"> 이 설계로 플레이 중 이야기를 붙잡기</label>
+    <label><input type="checkbox" id="enabled"> 이 설계로 플레이 중 이야기를 붙잡기</label><br>
+    <label><input type="checkbox" id="notebook"> 단서 수첩 보여주기 (찾은 단서를 카드와 목록으로)</label>
     <p class="hint" id="progress">진행: -</p>
     <div class="row"><button id="reset" title="마지막으로 메시지를 보낸 대화방의 진행을 지웁니다">진행 처음부터 (마지막 대화방)</button></div>
-    <p class="hint">플레이어 화면에는 아무것도 보이지 않아요. 이 패널은 크리에이터 확인용입니다.</p>
+    <p class="hint">지침은 플레이어에게 보이지 않아요. 단서 수첩을 켜면 채팅 화면에 카드와 수첩 버튼이 보입니다.</p>
   </div>
 
   <div id="status"></div>
@@ -76,6 +93,7 @@
   <script src="validate.js"></script>
   <script src="template.js"></script>
   <script src="directive.js"></script>
+  <script src="import.js"></script>
   <script src="sidepanel.js"></script>
 </body>
 </html>

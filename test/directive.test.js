@@ -163,3 +163,38 @@ test("L4: 영어 완료 단어는 대소문자를 가리지 않는다", () => {
   assert.strictEqual(d.checkCompletion({ words: ["Map"] }, "an old map"), true);
   assert.strictEqual(d.checkCompletion({ words: ["key"] }, "the KEY glows"), true);
 });
+
+test("완료 단어: 없다는 문장은 세지 않는다 (12-25 실험 사례)", () => {
+  const map = { words: ["지도"] };
+  assert.strictEqual(d.checkCompletion(map, "\"...지도 없어?\""), false);
+  assert.strictEqual(d.checkCompletion(map, "지도를 띄우려 했지만, 화면에는 서비스 없음만 표시됐다."), false);
+  // 다른 문장에서 실제로 나오면 센다
+  assert.strictEqual(d.checkCompletion(map, "지도 없어? 잠깐. 바닥에 지도가 떨어져 있다."), true);
+  // "없이"는 부정으로 보지 않는다
+  assert.strictEqual(d.checkCompletion(map, "소리 없이 지도가 펼쳐졌다."), true);
+});
+
+test("히든 장면: 조합의 단서를 모두 모아야 열리고, 3번째 턴에 마무리한다", () => {
+  const s = {
+    designId: "d1",
+    secret: { scene: "상자를 들킨다", title: "일기", diary: "숨겼다" },
+    steps: [{ id: "a", hidden: true }, { id: "b", hidden: true }, { id: "c" }],
+  };
+  const note = (itemId, extra) => ({ itemId, designId: "d1", name: itemId, rejected: false, ...extra });
+  assert.strictEqual(d.secretReady(s, [note("a")]), null);
+  assert.strictEqual(d.secretReady(s, [note("a"), note("b", { rejected: true })]), null);
+  assert.strictEqual(d.secretReady(s, [note("a"), note("b", { designId: "옛" })]), null);
+  assert.deepStrictEqual(d.secretReady(s, [note("a"), note("b")]), ["a", "b"]);
+  assert.strictEqual(d.secretReady({ ...s, secret: { scene: "x", diary: " " } }, [note("a"), note("b")]), null);
+  assert.strictEqual(d.secretReady({ ...s, steps: [{ id: "a", hidden: true }] }, [note("a")]), null);
+  const first = d.buildSecretDirective(s, 1, ["열쇠", "꼬리표"]);
+  assert.ok(first.startsWith("⟦") && first.includes("1/3") && first.includes("'열쇠', '꼬리표'"));
+  assert.ok(!first.includes("숨겼다")); // 보상 글은 AI에게 보내지 않는다
+  assert.ok(d.buildSecretDirective(s, 3, ["열쇠"]).includes("마무리할 것"));
+});
+
+test("히든 장면: 마지막 턴 지침은 장면 내용을 다시 요구한다", () => {
+  const s = { secret: { scene: "상자를 들킨다" } };
+  const last = d.buildSecretDirective(s, 3, ["열쇠"]);
+  assert.ok(last.includes("반드시 실제로 일어나게 할 것: '상자를 들킨다'"));
+});

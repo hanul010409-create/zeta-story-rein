@@ -111,9 +111,22 @@ async function fillQuests(quests) {
 // 내부 창이 대화방 id를 물으면 이 페이지 주소에서 꺼내 알려준다 (진행을 대화방마다 따로 저장하려고).
 window.addEventListener("message", (e) => {
   if (e.origin !== "https://frame.pingpong.ai" || !e.data) return;
-  if (e.data.zedLog) console.log("[ZED]", JSON.stringify(e.data.zedLog));
+  if (e.data.zedLog) trace(JSON.stringify(e.data.zedLog));
+  if (e.data.zedAskRoom && !askSeen) {
+    askSeen = true;
+    trace("채팅 창 연결 요청 받음");
+  }
   if (e.data.zedAskRoom && currentRoom()) e.source.postMessage(roomInfo(), e.origin);
 });
+
+let askSeen = false;
+// 광고 스크립트가 콘솔 앞부분을 가려서, 같은 기록을 <html data-zed-log>에도 최근 20줄 남긴다.
+function trace(text) {
+  console.log("[ZED]", text);
+  const lines = (document.documentElement.dataset.zedLog || "").split("\n").filter(Boolean);
+  document.documentElement.dataset.zedLog = [...lines, text].slice(-20).join("\n");
+}
+trace("바깥 페이지 시작 " + chrome.runtime.getManifest().version);
 
 // 내부 창에 알려 줄 정보: 대화방 id와 대화 상대 캐릭터 이름(머리글).
 // 캐릭터 이름은 설계를 그 캐릭터의 대화에만 적용하려고 쓴다.
@@ -135,10 +148,24 @@ setInterval(() => {
   const info = roomInfo();
   const key = `${info.zedRoom}|${info.zedCharacter}`;
   if (!info.zedRoom || key === lastSent) return;
+  // 아직 frame.pingpong.ai로 넘어가지 않은 창은 바깥과 같은 출처라 location을 읽을 수 있다. 그때 보내면 오류가 나고 버려진다.
+  const ready = [...document.querySelectorAll('iframe[src*="frame.pingpong.ai"]')].filter((f) => {
+    try {
+      void f.contentWindow.location.href;
+      return false;
+    } catch {
+      return true;
+    }
+  });
+  if (!ready.length) return;
   lastSent = key;
-  document.querySelectorAll('iframe[src*="frame.pingpong.ai"]').forEach((f) =>
-    f.contentWindow && f.contentWindow.postMessage(info, "https://frame.pingpong.ai")
-  );
+  ready.forEach((f) => {
+    try {
+      f.contentWindow && f.contentWindow.postMessage(info, "https://frame.pingpong.ai");
+    } catch (e) {
+      // iframe이 아직 frame.pingpong.ai로 진입하기 전이라 origin이 안 맞을 수 있음. 1초 뒤 다음 턴에 다시 시도.
+    }
+  });
 }, 1000);
 
 // 채팅 창 바깥(대화 목록 미리보기 등)에 지침이 보이면 지운다. 규칙은 directive.js의 stripDirectives와 같다.

@@ -9,15 +9,19 @@ let progress = { ...START_PROGRESS };
 let enabled = false;
 let roomId = null; // 바깥 제타 페이지(content.js)가 알려준다. 진행은 대화방마다 따로 저장한다.
 let character = ""; // 지금 대화 상대 캐릭터 이름 (바깥 페이지 머리글)
+let showNotebook = false; // 단서 수첩 (사이드 패널에서 켬)
+let watchToken = 0; // 답 감시를 취소하는 번호
 let bypass = false; // 우리가 대신 누르는 전송 클릭은 다시 가로채지 않는다
 let sending = false;
 
 // ---------- 저장소 ----------
 // rooms: { [대화방 id]: { progress, lastSnippet, lastForced } } — 새 대화방은 1단계부터 시작한다.
 async function loadState() {
-  const s = await chrome.storage.local.get(["story", "rooms", "enabled"]);
+  const s = await chrome.storage.local.get(["story", "rooms", "enabled", "notebook"]);
   story = s.story || null;
   enabled = !!s.enabled;
+  showNotebook = !!s.notebook;
+  renderNotebook((s.rooms || {})[roomId]);
   // 보내는 중에는 메모리의 진행을 덮지 않는다. 판정 뒤 저장 전 사이에 저장소가 바뀌면
   // (사이드 패널 입력 등) 옛 진행으로 되돌아가 단계 넘김이 사라졌다 (12-16 리뷰 M1).
   if (sending) return;
@@ -39,13 +43,25 @@ chrome.storage.onChanged.addListener(loadState);
 // 대화방 id는 바깥 페이지 주소에만 있으므로 content.js에게 묻고, 바뀌면 알려받는다.
 window.addEventListener("message", async (e) => {
   if (e.origin !== "https://zeta-ai.io" || !e.data || !e.data.zedRoom) return;
+  const before = character;
   character = e.data.zedCharacter || character;
-  if (e.data.zedRoom === roomId) return;
+  if (e.data.zedRoom === roomId) {
+    // 캐릭터 이름(머리글)이 대화방 id보다 늦게 올 수 있다. 오면 적용 여부를 다시 따져 수첩을 그린다.
+    if (character === before) return;
+    await loadState();
+    return log("캐릭터 확인", { 캐릭터: character, 적용: active() });
+  }
   roomId = e.data.zedRoom;
   // currentRoom은 메시지를 보낼 때(saveRoom)만 바꾼다. 방을 열기만 해도 바꾸면 다른 캐릭터 방을 열었을 때
   // 사이드 패널의 진행 표시와 초기화 버튼이 그 방을 가리켰다 (12-16 리뷰 M2).
-  await loadState();
+  try {
+    await loadState();
+  } catch (err) {
+    return log("불러오기 오류", { 내용: String((err && err.stack) || err).slice(0, 300) });
+  }
   log("불러옴", {
+    버전: typeof chrome.runtime?.getManifest === "function" ? chrome.runtime.getManifest().version : "?",
+    수첩: showNotebook,
     대화방: roomId.slice(0, 8),
     캐릭터: character,
     적용: active(),
@@ -54,6 +70,13 @@ window.addEventListener("message", async (e) => {
   });
 });
 window.parent.postMessage({ zedAskRoom: true }, "https://zeta-ai.io"); // 받는 쪽을 제타로 한정 (12-16 리뷰 L2)
+// 새로고침 직후에는 바깥 페이지가 아직 준비 전이거나 머리글이 비어 있을 수 있다.
+// 대화방과 캐릭터 이름을 알 때까지 다시 묻는다 (최대 30초).
+let asked = 0;
+const askRoom = setInterval(() => {
+  if ((roomId && character) || ++asked > 30) return clearInterval(askRoom);
+  window.parent.postMessage({ zedAskRoom: true }, "https://zeta-ai.io");
+}, 1000);
 
 // 설계를 쓸 캐릭터를 정해 두었으면 그 캐릭터의 대화에서만 지침을 붙인다
 // (다른 캐릭터와 대화할 때 엉뚱한 지침이 붙지 않게). 비워 두면 모든 대화에 적용.
@@ -151,6 +174,91 @@ function concealInput(input) {
   return () => before.forEach(([k, v, p]) => (v ? s.setProperty(k, v, p) : s.removeProperty(k)));
 }
 
+// ---------- 단서 수첩 ----------
+function renderNotebook(room) {
+  if (typeof Notebook === "undefined") return;
+  const on = showNotebook && active() && !!roomId;
+  const notes = ((room && room.notes) || []).filter((n) => !n.rejected && n.designId === (story.designId || ""));
+  Notebook.render(on, notes, on ? diaryOf(room) : null);
+}
+
+// ---------- 히든 장면 ----------
+// rooms[id].secret = { designId, scene, turns, names, done }. 설계나 장면 내용이 바뀌면 처음부터다.
+function secretOf(room) {
+  const secret = room && room.secret;
+  if (!secret || secret.designId !== (story.designId || "")) return null;
+  return secret.scene === (story.secret && story.secret.scene) ? secret : null;
+}
+function diaryOf(room) {
+  const secret = secretOf(room);
+  if (!secret || !secret.done || !story.secret) return null;
+  return { title: story.secret.title || "비밀 일기", text: story.secret.diary };
+}
+async function openDiary() {
+  const room = await getRoom();
+  const secret = secretOf(room);
+  if (!secret || secret.done || secret.turns < SECRET_TURNS) return;
+  await saveRoom({ secret: { ...secret, done: true } });
+  const diary = diaryOf({ secret: { ...secret, done: true } });
+  if (diary && showNotebook && typeof Notebook !== "undefined") Notebook.diary(diary);
+  log("보상 열림", {});
+}
+
+// 답에서 지금 단계까지의 단서를 찾으면 기록하고 카드를 띄운다. 진행 판정은 바꾸지 않는다.
+// 최대 턴을 넘겨 강제로 지나간 단계의 단서가 나중에 나와도 담는다 (12-26 실제 화면: 열쇠가 문양 단계에서 나옴).
+// 지금 단계의 단서를 찾았으면 true (watchReply가 감시를 멈춘다).
+async function recordClue(stepIndex, reply) {
+  if (!showNotebook || !active()) return false;
+  const room = await getRoom();
+  const turn = (room.turnLog || []).filter((t) => t.type === "send").length;
+  let notes = room.notes || [];
+  let added = null;
+  let current = false;
+  story.steps.slice(0, stepIndex + 1).forEach((step, i) => {
+    const evidence = findEvidence(step, reply);
+    if (!evidence) return;
+    if (i === stepIndex) current = true;
+    const note = makeNote(step, i, evidence, turn, story.designId);
+    const next = addNote(notes, note);
+    if (!next) return;
+    notes = next;
+    added = note; // 여러 개면 가장 뒤 단계의 카드를 띄운다. 나머지는 수첩 목록에 있다.
+  });
+  if (!added) return current;
+  const forRoom = roomId;
+  await saveRoom({ notes });
+  if (typeof Notebook !== "undefined") Notebook.card(added, () => rejectNote(forRoom, added));
+  return current;
+}
+
+async function rejectNote(forRoom, note) {
+  if (forRoom !== roomId) return;
+  const room = await getRoom();
+  const notes = (room.notes || []).map((n) => (n.evidence.ts === note.evidence.ts ? { ...n, rejected: true } : n));
+  await saveRoom({ notes });
+}
+
+// 답이 3초 동안 그대로이고 단서가 있으면 기록한다. 답이 늦게 오거나 끊겨 올 수 있어 90초까지 본다.
+// 감시가 사라지거나 놓친 경우는 다음 전송 때 judgeLastReply에서 다시 본다.
+async function watchReply(snippet, stepIndex, lastSecretTurn) {
+  const token = ++watchToken;
+  const room = roomId;
+  let previous = "";
+  let stable = 0;
+  for (let i = 0; i < 180; i++) {
+    await sleep(500);
+    if (token !== watchToken || room !== roomId) return;
+    const reply = replyAfter(snippet);
+    stable = reply && reply === previous ? stable + 1 : 0;
+    previous = reply;
+    if (stable < 6) continue;
+    const found = await recordClue(stepIndex, reply);
+    // 히든 장면의 마지막 답이 끝났으면 보상을 연다.
+    if (lastSecretTurn) return openDiary();
+    if (found) return;
+  }
+}
+
 // ---------- 지난 답 판단 ----------
 // 지난 턴의 AI 답을 지금 판단한다. 답을 기다리는 타이머는 제타 페이지가 중간에
 // 새로 그려지면 사라지므로, 다음 메시지를 보내는 순간에 판단한다 (12-10 시험).
@@ -159,9 +267,30 @@ async function judgeLastReply() {
   if (!last.lastSnippet && !last.lastForced) return;
   const reply = last.lastSnippet ? replyAfter(last.lastSnippet) : "";
   const before = progress.stepIndex;
+  if (reply) await recordClue(before, reply);
+  // 히든 장면의 답은 단계 진행에 넣지 않는다.
+  if (last.lastSecret) {
+    await openDiary();
+    await saveRoom({ lastSnippet: "", lastSecret: false });
+    return;
+  }
   progress = onReply(story, progress, reply, !!last.lastForced);
+  // 턴별 원자료: 판정에 쓴 답 원문과 근거를 남긴다. 순서 위반 등 집계는 나중에 이 기록으로 한다.
+  const turnLog = [
+    ...(last.turnLog || []),
+    {
+      ts: Date.now(),
+      type: "reply",
+      stepIndexBefore: before,
+      stepIndexAfter: progress.stepIndex,
+      forcedApplied: !!last.lastForced,
+      foundWords: foundWords(reply),
+      leaked: /지침|단계/.test(reply),
+      reply: reply.slice(0, 500),
+    },
+  ];
   // 판정 결과를 바로 저장하고 표시를 지운다. 전송이 실패해도 같은 답을 다시 판정하지 않는다 (12-16 리뷰 M1).
-  await saveRoom({ progress, lastSnippet: "", lastForced: false });
+  await saveRoom({ progress, lastSnippet: "", lastForced: false, turnLog });
   log("지난 답 확인", {
     답_길이: reply.length,
     단계_넘김: progress.stepIndex !== before,
@@ -188,7 +317,20 @@ async function observeOnly() {
   try {
     await judgeLastReply();
     progress = onSend(progress);
-    await saveRoom({ progress, lastSnippet: squash(text).slice(-20), lastForced: false });
+    const sentRoom = await getRoom();
+    const turnLog = [
+      ...(sentRoom.turnLog || []),
+      {
+        ts: Date.now(),
+        type: "send",
+        mode: "observe",
+        stepIndex: progress.stepIndex,
+        turnsInStep: progress.turnsInStep,
+        forced: false,
+        directive: null,
+      },
+    ];
+    await saveRoom({ progress, lastSnippet: squash(text).slice(-20), lastForced: false, lastSecret: false, turnLog });
   } finally {
     sending = false;
   }
@@ -204,13 +346,24 @@ async function sendWithDirective() {
   const text = input.value.trim();
   if (!text) return;
   sending = true;
+  watchToken++; // 지난 답 감시는 여기서 끝낸다
   // 저장까지 끝난 뒤에 sending을 푼다. 중간에 오류가 나도 풀리게 finally에 둔다.
   try {
     // 지난 턴의 AI 답을 지금 판단한다. 답을 기다리는 타이머는 제타 페이지가 중간에
     // 새로 그려지면 사라지므로, 다음 메시지를 보내는 순간에 판단한다 (12-10 시험).
     await judgeLastReply();
 
-    const { text: directive, forced } = buildDirective(story, progress);
+    // 단서 조합이 갖춰지면 히든 장면을 연다. 단서는 수첩이 켜져 있어야 모인다.
+    const room = await getRoom();
+    let secret = secretOf(room);
+    if (!secret && showNotebook) {
+      const names = secretReady(story, room.notes);
+      if (names) secret = { designId: story.designId || "", scene: story.secret.scene, turns: 0, names, done: false };
+    }
+    const inSecret = !!secret && !secret.done && secret.turns < SECRET_TURNS && !!story.secret;
+    const { text: directive, forced } = inSecret
+      ? { text: buildSecretDirective(story, secret.turns + 1, secret.names), forced: false }
+      : buildDirective(story, progress);
     const finalText = directive && !hasDirective(text) ? `${text} ${directive}` : text;
     // 지침을 넣은 입력창이 전송 전에 잠깐 보이지 않게 글자를 투명하게 하고 높이를 고정한다 (12-10 시연: 전송마다 지침이 비침).
     const restore = concealInput(input);
@@ -227,9 +380,38 @@ async function sendWithDirective() {
     restore();
     if (!sent) return log("전송 안 됨 — 입력을 되돌림", {});
 
+    if (inSecret) {
+      secret = { ...secret, turns: secret.turns + 1 };
+      const turnLog = [
+        ...((await getRoom()).turnLog || []),
+        { ts: Date.now(), type: "send", mode: "secret", secretTurn: secret.turns, directive },
+      ];
+      const snippet = squash(text).slice(-20);
+      await saveRoom({ secret, lastSnippet: snippet, lastForced: false, lastSecret: true, turnLog });
+      if (secret.turns === 1 && typeof Notebook !== "undefined") Notebook.notice("히든 장면이 열렸어요", secret.names.join(" + "));
+      if (showNotebook) watchReply(snippet, progress.stepIndex, secret.turns === SECRET_TURNS);
+      log("보냄(히든 장면)", { 턴: secret.turns });
+      return;
+    }
+
     progress = onSend(progress);
+    // 턴별 원자료: 이번에 붙인 지침과 지금 단계·턴을 남긴다.
+    const sentRoom = await getRoom();
+    const turnLog = [
+      ...(sentRoom.turnLog || []),
+      {
+        ts: Date.now(),
+        type: "send",
+        mode: "directive",
+        stepIndex: progress.stepIndex,
+        turnsInStep: progress.turnsInStep,
+        forced,
+        directive: directive || null,
+      },
+    ];
     // 플레이어 말(별표·공백 제외)의 마지막 20자를 표시로 저장해, 다음 턴에 그 뒤에 나온 글자를 답으로 본다.
-    await saveRoom({ progress, lastSnippet: squash(text).slice(-20), lastForced: forced });
+    await saveRoom({ progress, lastSnippet: squash(text).slice(-20), lastForced: forced, lastSecret: false, turnLog });
+    if (showNotebook) watchReply(squash(text).slice(-20), progress.stepIndex);
     const step = story.steps[progress.stepIndex];
     const p = step ? pace(step, story) : null;
     log("보냄", { 단계: progress.stepIndex + 1, 턴: progress.turnsInStep, 강제마무리: forced, 속도: p ? `${p.min}~${p.max}턴` : "결말" });
