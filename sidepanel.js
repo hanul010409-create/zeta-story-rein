@@ -214,6 +214,8 @@ function renderValidation() {
   if (need === 1) messages.push("히든 장면: 조합에 넣을 단서를 2개 이상 골라 주세요.");
   if (need >= 2 && !wrote) messages.push("히든 장면: 장면 내용과 보상 글을 모두 적어야 열려요.");
   if (need >= 2 && wrote && !$("notebook").checked) messages.push("히든 장면은 단서 수첩을 켜야 열려요.");
+  const reward = { title: $("secret-title").value, diary: $("secret-diary").value };
+  messages.push(...checkDesign(steps, $("plot").value, reward));
   renderErrors($("step-errors"), messages);
   renderErrors($("ending-errors"), $("endings").value.trim() ? validateEndings($("endings").value.split("\n")) : []);
   $("fill").disabled = errors.length > 0;
@@ -317,14 +319,20 @@ $("apply-import").addEventListener("click", () => {
   const { design, errors } = parseDesign($("import").value);
   renderErrors($("import-errors"), errors);
   if (!design) return;
-  if (steps.length && !confirm("지금 결말과 단계를 바꿀까요?")) return;
+  const hasSecret = ["secret-scene", "secret-title", "secret-diary"].some((id) => $(id).value.trim());
+  if ((steps.length || hasSecret) && !confirm("지금 결말, 단계, 히든 장면을 바꿀까요?")) return;
   steps = design.steps;
   designId = newId("d");
   $("endings").value = design.endings.join("\n");
   if (design.totalTurns) $("total").value = design.totalTurns;
+  // 답에 히든 장면이 없으면 비운다. 이전 플롯의 보상 글이 새 설계에 남지 않게 한다.
+  $("secret-scene").value = design.secret.scene;
+  $("secret-title").value = design.secret.title;
+  $("secret-diary").value = design.secret.diary;
   save();
   render();
-  setStatus(`${steps.length}단계를 채웠어요. 내용을 확인해 주세요.`, "ok");
+  const filled = design.secret.scene && design.secret.diary ? "와 히든 장면을" : "를";
+  setStatus(`${steps.length}단계${filled} 채웠어요. 단계 아래 빨간 안내를 확인해 주세요.`, "ok");
 });
 
 $("notebook").addEventListener("change", async () => {
@@ -335,7 +343,7 @@ $("notebook").addEventListener("change", async () => {
 
 $("endings").addEventListener("input", changed);
 ["secret-scene", "secret-title", "secret-diary"].forEach((id) => $(id).addEventListener("input", changed));
-$("plot").addEventListener("input", save);
+$("plot").addEventListener("input", changed);
 
 $("copy").addEventListener("click", async () => {
   await navigator.clipboard.writeText(cleanSteps().map((s) => s.goal).join("\n"));
